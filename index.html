@@ -193,6 +193,13 @@ button{cursor:pointer}
 .shop .meta .by{font-size:12px;color:var(--muted)}
 .shop.done .meta .when{opacity:.6}
 .more-link{align-self:flex-start}
+.splitbox{display:flex;flex-direction:column;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px}
+.splitrow{display:grid;grid-template-columns:1fr 130px;gap:10px;align-items:center}
+.splitrow span{display:flex;align-items:center;gap:8px;font-weight:600}
+.splitrow span i{width:10px;height:10px;border-radius:3px}
+.splitrow input{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:16px;width:100%;text-align:right}
+.splitfoot{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
+.splitfoot .okk{color:var(--in);font-weight:700}.splitfoot .bad{color:var(--out);font-weight:700}
 .sub-h{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;padding:2px 4px}
 
 /* gráficos de tendência */
@@ -426,7 +433,7 @@ button{cursor:pointer}
     <div class="amount"><span>R$</span><input id="fAmount" inputmode="decimal" autocomplete="off" placeholder="0,00" aria-label="Valor"></div>
     <div class="field"><label for="fDesc">Descrição</label><input id="fDesc" autocomplete="off" maxlength="80" placeholder="Ex.: Aluguel, mercado, luz"></div>
     <div class="field"><span class="lab">Categoria</span><div class="chips" id="fCats"></div></div>
-    <div class="field" id="whoField"><span class="lab">Quem pagou</span><div class="chips" id="fWho"></div></div>
+    <div class="field" id="whoField"><span class="lab">Quem pagou</span><div class="chips" id="fWho"></div><div class="splitbox" id="splitBox" hidden></div></div>
     <div class="row2">
       <div class="field"><label for="fDate">Data</label><input id="fDate" type="date"></div>
       <div class="field" id="paidField"><span class="lab" aria-hidden="true">&nbsp;</span><div class="toggle"><span id="paidLbl">Pago</span><button type="button" class="switch" id="fPaid" role="switch" aria-checked="true" aria-labelledby="paidLbl"></button></div></div>
@@ -593,6 +600,8 @@ function friendlyErr(e){
   if(/already registered/i.test(m)) return "Esse e-mail já tem conta. Toque em \"Já tenho conta\".";
   if(/Password should be/i.test(m)) return "A senha precisa ter pelo menos 6 caracteres.";
   if(/rate limit/i.test(m)) return "Muitas tentativas. Espere alguns minutos e tente de novo.";
+  if(/split_soma/.test(m)) return "As partes não somam o valor total.";
+  if(/split_/.test(m)) return "Confira a divisão: cada pessoa precisa ser da casa e ter um valor maior que zero.";
   if(/invalid_code/.test(m)) return "Código não encontrado. Confira as 6 letras e números.";
   if(/already_in_household/.test(m)) return "Você já está numa casa.";
   if(/Failed to fetch|NetworkError|network/i.test(m)) return "Sem internet. Confira a conexão e tente de novo.";
@@ -705,7 +714,7 @@ function trendMonths(){
 async function loadTrend(){
   const seq=++trendSeq; const ms=trendMonths();
   const a=ms[0].key+"-01"; const [,b]=monthRange();
-  const { data, error } = await sb.from("transactions").select("date,amount,type,scope,paid,paid_by,user_id").gte("date",a).lt("date",b);
+  const { data, error } = await sb.from("transactions").select("date,amount,type,scope,paid,paid_by,user_id,split").gte("date",a).lt("date",b);
   if(seq!==trendSeq || error) return;
   state.trend = data||[]; state.pickCasa=5; state.pickEu=5; render();
 }
@@ -744,10 +753,22 @@ document.addEventListener("visibilitychange",()=>{ if(!document.hidden && state.
 /* ---------- cálculos ---------- */
 const casaTx = () => state.txs.filter(t=>t.scope==="casa");
 const myTx = () => state.txs.filter(t=>t.scope==="pessoal" && t.user_id===state.user.id);
+function shareOf(t, uid){
+  if(!t.paid) return 0;
+  if(Array.isArray(t.split)){ const p=t.split.find(x=>x.user_id===uid); return p ? Number(p.amount) : 0; }
+  return t.paid_by===uid ? Number(t.amount) : 0;
+}
+const isPaidCasa = t => t.paid && (t.paid_by || Array.isArray(t.split));
+function fairPcts(values){
+  const tot=values.reduce((a,b)=>a+b,0); if(!tot) return values.map(()=>0);
+  const raw=values.map(v=>v/tot*100), fl=raw.map(Math.floor); let left=100-fl.reduce((a,b)=>a+b,0);
+  raw.map((r,i)=>[r-fl[i],i]).sort((a,b)=>b[0]-a[0]).forEach(([,i])=>{ if(left>0 && values[i]>0){ fl[i]++; left--; } });
+  return fl;
+}
 function myTotals(){
   let inn=0,out=0,pend=0,house=0;
   myTx().forEach(t=>{ const v=Number(t.amount); if(t.type==="in") inn+=v; else { out+=v; if(!t.paid) pend+=v; } });
-  casaTx().forEach(t=>{ if(t.paid && t.paid_by===state.user.id) house+=Number(t.amount); });
+  casaTx().forEach(t=>{ house+=shareOf(t,state.user.id); });
   return {inn, out: out+house, pend, house};
 }
 
@@ -771,7 +792,8 @@ function txRow(tx){
   const v = el("div","v num "+(tx.type==="in"?"in":""));
   v.appendChild(el("div",null,(tx.type==="in"?"+ ":"− ")+money(tx.amount)));
   if(tx.scope==="casa"){
-    if(tx.paid && tx.paid_by){ const p=el("span","pill who",memberName(tx.paid_by)); p.style.background=memberColor(tx.paid_by); v.appendChild(p); }
+    if(tx.paid && Array.isArray(tx.split)){ const p=el("span","pill who",tx.split.map(x=>memberName(x.user_id)).join(" + ")); const cs=tx.split.map(x=>memberColor(x.user_id)); const step=100/cs.length; p.style.background="linear-gradient(90deg,"+cs.map((c,i)=>c+" "+(i*step)+"% "+((i+1)*step)+"%").join(",")+")"; p.title=tx.split.map(x=>memberName(x.user_id)+": "+money(x.amount)).join(" · "); v.appendChild(p); }
+    else if(tx.paid && tx.paid_by){ const p=el("span","pill who",memberName(tx.paid_by)); p.style.background=memberColor(tx.paid_by); v.appendChild(p); }
     else v.appendChild(el("span","pill pend","A pagar"));
   } else if(tx.type!=="in"){ v.appendChild(el("span","pill "+(tx.paid?"ok":"pend"), tx.paid?"Pago":"A pagar")); }
   b.append(d,tt,v);
@@ -799,17 +821,19 @@ function renderList(box, list, emptyTitle, emptySub){
 
 function renderCasa(){
   let list = casaTx();
-  const paid = list.filter(t=>t.paid && t.paid_by);
+  const paid = list.filter(isPaidCasa);
   const total = list.reduce((s,t)=>s+Number(t.amount),0);
   const paidTotal = paid.reduce((s,t)=>s+Number(t.amount),0);
   const pend = total - paidTotal;
   $("#cTotal").textContent = money(total);
   const bar=$("#cSplit"); bar.replaceChildren();
   const ppl=$("#cPeople"); ppl.replaceChildren();
-  state.members.forEach(m=>{
-    const mine = paid.filter(t=>t.paid_by===m.id);
-    const v = mine.reduce((s,t)=>s+Number(t.amount),0);
-    const pct = paidTotal ? Math.round(v/paidTotal*100) : 0;
+  const vals = state.members.map(m=>paid.reduce((s,t)=>s+shareOf(t,m.id),0));
+  const pcts = fairPcts(vals);
+  state.members.forEach((m,idx)=>{
+    const mine = paid.filter(t=>shareOf(t,m.id)>0);
+    const v = vals[idx];
+    const pct = pcts[idx];
     if(v){ const i=el("i"); i.style.width=(v/paidTotal*100)+"%"; i.style.background=memberColor(m.id); bar.appendChild(i); }
     const card=el("div","person");
     const nm=el("div","nm"); const sw=el("i"); sw.style.background=memberColor(m.id); nm.append(sw, document.createTextNode(firstName(m.name)+(m.id===state.user.id?" (você)":"")));
@@ -867,7 +891,7 @@ function renderCats(){
   let src, catsList;
   const sc = k==="casa" ? "casa" : "pessoal", kd = k==="in" ? "in" : "out";
   if(k==="casa"){ src = casaTx(); }
-  else if(k==="out"){ src = myTx().filter(t=>t.type==="out").concat(casaTx().filter(t=>t.paid && t.paid_by===state.user.id)); }
+  else if(k==="out"){ src = myTx().filter(t=>t.type==="out").concat(casaTx().filter(t=>shareOf(t,state.user.id)>0).map(t=>Object.assign({},t,{amount:shareOf(t,state.user.id)}))); }
   else { src = myTx().filter(t=>t.type==="in"); }
   catsList = catsFor(sc, kd);
   const sums={}; src.forEach(t=>{ sums[t.cat]=(sums[t.cat]||0)+Number(t.amount); });
@@ -928,7 +952,7 @@ function renderDebts(){
 }
 
 /* ---------- folha de lançamento ---------- */
-let editing=null, fScope="casa", fKind="out", fCat=null, fPaid=true, fWho=null, fRec=null;
+let editing=null, fScope="casa", fKind="out", fCat=null, fPaid=true, fWho=null, fRec=null, fSplit={};
 function drawForm(){
   document.querySelectorAll("#kindSeg button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===fKind)));
   $("#kindSeg").hidden = fScope==="casa";
@@ -948,8 +972,13 @@ function drawForm(){
     const i=el("i"); i.style.background=memberColor(m.id); b.append(i, document.createTextNode(firstName(m.name)));
     b.addEventListener("click",()=>{ fWho=m.id; drawForm(); }); wb.appendChild(b);
   });
+  if(state.members.length>1){
+    const sb2=el("button","chip","Dividido"); sb2.type="button"; sb2.setAttribute("aria-pressed",String(fWho==="split"));
+    sb2.addEventListener("click",()=>{ if(fWho!=="split"){ fWho="split"; if(!Object.keys(fSplit).length) splitEven(); } drawForm(); }); wb.appendChild(sb2);
+  }
   const nb=el("button","chip","Ainda não pago"); nb.type="button"; nb.setAttribute("aria-pressed",String(fWho===null));
   nb.addEventListener("click",()=>{ fWho=null; drawForm(); }); wb.appendChild(nb);
+  drawSplit();
 }
 function openTx(tx, opts){
   opts = opts || {};
@@ -958,7 +987,8 @@ function openTx(tx, opts){
   fKind = tx ? tx.type : "out";
   fCat = tx ? tx.cat : (fRec ? fRec.cat : null);
   fPaid = tx ? !!tx.paid : true;
-  fWho = tx ? (tx.paid ? tx.paid_by : null) : state.user.id;
+  fWho = tx ? (tx.paid ? (Array.isArray(tx.split) ? "split" : tx.paid_by) : null) : state.user.id;
+  fSplit = {}; if(tx && Array.isArray(tx.split)) tx.split.forEach(x=>fSplit[x.user_id]=toInputMoney(x.amount));
   $("#txTitle").textContent = tx ? (tx.scope==="casa"?"Gasto da casa":"Seu lançamento") : (fRec ? "Lançar "+fRec.name : (fScope==="casa"?"Novo gasto da casa":"Novo lançamento seu"));
   $("#fAmount").value = tx ? toInputMoney(tx.amount) : (fRec ? toInputMoney(fRec.amount) : "");
   $("#fDesc").value = tx ? (tx.descr||"") : (fRec ? fRec.name : "");
@@ -970,6 +1000,40 @@ function openTx(tx, opts){
   $("#txSheet").classList.add("open");
   if(!tx && !fRec) setTimeout(()=>$("#fAmount").focus(),60);
 }
+function splitEven(){
+  const amt=parseMoney($("#fAmount").value); const n=state.members.length; fSplit={};
+  if(!(amt>0)){ state.members.forEach(m=>fSplit[m.id]=""); return; }
+  const cents=Math.round(amt*100), base=Math.floor(cents/n); let extra=cents-base*n;
+  state.members.forEach(m=>{ const c=base+(extra>0?1:0); if(extra>0) extra--; fSplit[m.id]=toInputMoney(c/100); });
+}
+function splitSum(){ return state.members.reduce((a,m)=>{ const v=parseMoney(fSplit[m.id]); return a+(v>0?v:0); },0); }
+function drawSplitFoot(){
+  const f=$("#splitFoot"); if(!f) return;
+  const amt=parseMoney($("#fAmount").value), sum=Math.round(splitSum()*100)/100;
+  f.replaceChildren();
+  const ev=el("button","link","Meio a meio"); ev.type="button"; ev.addEventListener("click",()=>{ splitEven(); drawSplit(); });
+  let msg;
+  if(!(amt>0)) msg=el("span",null,"Digite o valor total primeiro");
+  else if(Math.abs(sum-amt)<0.005) msg=el("span","okk","✓ Fecha "+money(amt));
+  else if(sum<amt) msg=el("span","bad","Faltam "+money(amt-sum));
+  else msg=el("span","bad","Passou "+money(sum-amt));
+  f.append(msg, ev);
+}
+function drawSplit(){
+  const box=$("#splitBox");
+  box.hidden = fWho!=="split";
+  if(box.hidden) return;
+  box.replaceChildren();
+  state.members.forEach(m=>{
+    const r=el("div","splitrow");
+    const nm=el("span"); const i=el("i"); i.style.background=memberColor(m.id); nm.append(i, document.createTextNode(firstName(m.name)));
+    const inp=el("input"); inp.inputMode="decimal"; inp.placeholder="0,00"; inp.value=fSplit[m.id]||""; inp.setAttribute("aria-label","Quanto "+firstName(m.name)+" pagou");
+    inp.addEventListener("input",()=>{ fSplit[m.id]=inp.value; drawSplitFoot(); });
+    r.append(nm, inp); box.appendChild(r);
+  });
+  const f=el("div","splitfoot"); f.id="splitFoot"; box.appendChild(f); drawSplitFoot();
+}
+$("#fAmount").addEventListener("input",()=>{ if(fWho==="split") drawSplitFoot(); });
 $("#kindSeg").addEventListener("click",e=>{ const b=e.target.closest("button"); if(!b) return; if(fKind!==b.dataset.v){ fKind=b.dataset.v; fCat=null; } drawForm(); });
 $("#fPaid").addEventListener("click",()=>{ fPaid=!fPaid; $("#fPaid").setAttribute("aria-checked",String(fPaid)); });
 $("#txForm").addEventListener("submit", async e=>{
@@ -978,10 +1042,18 @@ $("#txForm").addEventListener("submit", async e=>{
   if(!(amount>0)){ $("#txErr").textContent="Digite um valor maior que zero, tipo 120,50."; return; }
   if(!fCat){ $("#txErr").textContent="Escolha uma categoria."; return; }
   const date=$("#fDate").value || todayISO();
+  let split=null;
+  if(fScope==="casa" && fWho==="split"){
+    split = state.members.map(m=>({user_id:m.id, amount:parseMoney(fSplit[m.id])})).filter(x=>x.amount>0);
+    if(split.length<2){ $("#txErr").textContent="Coloque quanto cada um pagou (pelo menos duas pessoas)."; return; }
+    const sum=Math.round(split.reduce((a,x)=>a+x.amount,0)*100)/100;
+    if(Math.abs(sum-amount)>=0.005){ $("#txErr").textContent="As partes somam "+money(sum)+", mas o total é "+money(amount)+". Ajuste ou toque em Meio a meio."; return; }
+  }
   const row = { scope:fScope, type: fScope==="casa"?"out":fKind, amount, descr:$("#fDesc").value.trim().slice(0,80), cat:fCat, date,
     household_id: fScope==="casa" ? state.household.id : null,
     paid: fScope==="casa" ? fWho!==null : (fKind==="in" ? true : fPaid),
-    paid_by: fScope==="casa" ? fWho : null };
+    paid_by: fScope==="casa" && fWho!=="split" ? fWho : null,
+    split };
   if(!editing && fRec){ row.recurring_id = fRec.id; }
   const btn=$("#txSave"); btn.disabled=true;
   const q = editing ? sb.from("transactions").update(row).eq("id",editing.id) : sb.from("transactions").insert(row);
@@ -1045,7 +1117,7 @@ function monthTotals(){
     const rows=state.trend.filter(t=>String(t.date).slice(0,7)===mo.key);
     const casa=rows.filter(t=>t.scope==="casa").reduce((a,t)=>a+Number(t.amount),0);
     const inn=rows.filter(t=>t.scope==="pessoal"&&t.user_id===me&&t.type==="in").reduce((a,t)=>a+Number(t.amount),0);
-    const out=rows.filter(t=>(t.scope==="pessoal"&&t.user_id===me&&t.type==="out")||(t.scope==="casa"&&t.paid&&t.paid_by===me)).reduce((a,t)=>a+Number(t.amount),0);
+    const out=rows.filter(t=>t.scope==="pessoal"&&t.user_id===me&&t.type==="out").reduce((a,t)=>a+Number(t.amount),0)+rows.filter(t=>t.scope==="casa").reduce((a,t)=>a+shareOf(t,me),0);
     const saved=state.saves.filter(s=>String(s.date).slice(0,7)===mo.key).reduce((a,s)=>a+Number(s.amount),0);
     return Object.assign({}, mo, {casa, inn, out, left:inn-out, saved});
   });
@@ -1092,7 +1164,7 @@ function barChart(series, data, pick, onPick, opts){
 function renderCasaTrend(){
   const box=$("#casaTrend"); box.replaceChildren();
   const data=monthTotals(); const i=state.pickCasa; const cur=data[i], prev=data[i-1];
-  const th=el("div","th"); th.append(el("b",null,"Evolução dos gastos"), el("span",null,"últimos 6 meses · toque num mês"));
+  const th=el("div","th"); th.append(el("b",null,"Evolução dos gastos"), el("span",null,"toque num mês"));
   box.appendChild(th);
   box.appendChild(compareMsg(cur.casa, prev?prev.casa:0, prev?MONTHS[prev.m].toLowerCase():"o mês anterior", "gastos"));
   const withData=data.filter(d=>d.casa>0); const avg=withData.length>1 ? withData.reduce((a,d)=>a+d.casa,0)/withData.length : null;
@@ -1103,7 +1175,7 @@ function renderCasaTrend(){
 function renderEuTrend(){
   const box=$("#euTrend"); box.replaceChildren();
   const data=monthTotals(); const i=state.pickEu; const d=data[i], prev=data[i-1];
-  const th=el("div","th"); th.append(el("b",null,"Entrou × gastou"), el("span",null,"últimos 6 meses · toque num mês"));
+  const th=el("div","th"); th.append(el("b",null,"Entrou × gastou"), el("span",null,"toque num mês"));
   box.appendChild(th);
   const msg=el("div","msg"); const nm=MONTHS[d.m].toLowerCase();
   if(!d.inn && !d.out){ msg.append(el("span","ar eq","="), el("span",null,"Nada lançado em "+nm+".")); }
