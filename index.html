@@ -382,8 +382,10 @@ button{cursor:pointer}
     </div>
     <div class="card trend" id="euTrend"></div>
     <div class="filter" id="filterBox" hidden><span id="filterTxt"></span><button id="clearFilter" type="button">Limpar</button></div>
-    <h2>Seus lançamentos <small id="countTxt">só você vê</small></h2>
-    <div id="txList"></div>
+    <h2>Saídas <small>só você vê</small></h2>
+    <div id="txOutList"></div>
+    <h2>Entradas <small>só você vê</small></h2>
+    <div id="txInList"></div>
     </div>
   </section>
 
@@ -800,11 +802,11 @@ function txRow(tx){
   b.addEventListener("click",()=>openTx(tx));
   return b;
 }
-function renderList(box, list, emptyTitle, emptySub){
+function renderList(box, list, emptyTitle, emptySub, kind){
   box.replaceChildren();
   if(!list.length){
     const e = el("div","card empty"); e.appendChild(el("b",null,emptyTitle)); e.appendChild(el("span",null,emptySub));
-    const btn = el("button","btn primary","Adicionar"); btn.type="button"; btn.addEventListener("click",()=>openTx(null)); e.appendChild(btn);
+    const btn = el("button","btn primary","Adicionar"); btn.type="button"; btn.addEventListener("click",()=>openTx(null, kind?{kind}:undefined)); e.appendChild(btn);
     box.appendChild(e); return;
   }
   const sorted = list.slice().sort((a,b)=> (b.date||"").localeCompare(a.date||"") || String(b.created_at).localeCompare(String(a.created_at)));
@@ -882,7 +884,11 @@ function renderEu(){
   let list = myTx();
   if(state.filterCat){ list = list.filter(x=>x.cat===state.filterCat); $("#filterBox").hidden=false; $("#filterTxt").textContent="Só: "+catOf(state.filterCat,"pessoal","out").name; }
   else $("#filterBox").hidden=true;
-  renderList($("#txList"), list, state.filterCat?"Nada nessa categoria":"Nenhum lançamento seu em "+MONTHS[state.m], "Salário, gastos só seus… sua irmã não vê nada daqui.");
+  const mes = MONTHS[state.m];
+  renderList($("#txOutList"), list.filter(x=>x.type!=="in"), state.filterCat?"Nada nessa categoria":"Nenhuma saída em "+mes, "Gastos só seus. Sua irmã não vê nada daqui.", "out");
+  const ins = list.filter(x=>x.type==="in");
+  $("#txInList").previousElementSibling.hidden = $("#txInList").hidden = !!state.filterCat && !ins.length;
+  renderList($("#txInList"), ins, "Nenhuma entrada em "+mes, "Salário, freelas, Pix que recebeu…", "in");
 }
 
 function renderCats(){
@@ -984,7 +990,7 @@ function openTx(tx, opts){
   opts = opts || {};
   editing = tx; fRec = opts.recurring || null;
   fScope = tx ? tx.scope : (fRec ? "casa" : (opts.scope || (state.view==="casa" ? "casa" : "pessoal")));
-  fKind = tx ? tx.type : "out";
+  fKind = tx ? tx.type : (opts.kind || "out");
   fCat = tx ? tx.cat : (fRec ? fRec.cat : null);
   fPaid = tx ? !!tx.paid : true;
   fWho = tx ? (tx.paid ? (Array.isArray(tx.split) ? "split" : tx.paid_by) : null) : state.user.id;
